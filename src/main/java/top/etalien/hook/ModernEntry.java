@@ -468,33 +468,48 @@ public class ModernEntry extends XposedModule {
         try {
             for (Activity a : allActivities()) {
                 String cn = a.getClass().getName();
-                if (!cn.contains("TTRewardVideoActivity")) continue;
-                Class<?> c = a.getClass();
-                Method q = null;
-                for (Method m : c.getDeclaredMethods()) {
-                    if (m.getName().equals("q") && m.getParameterTypes().length == 1
-                            && m.getParameterTypes()[0] == int.class) {
-                        q = m;
-                        break;
-                    }
-                }
+                boolean pangle = cn.contains("TTRewardVideoActivity")
+                        || cn.contains("byazt")
+                        || cn.contains("Stub_Standard")
+                        || cn.contains("pangle")
+                        || cn.contains("TTFullScreen");
+                if (!pangle) continue;
+                // TTRewardVideoActivity.q(int) is the Pangle reward entry: it builds trans_id,
+                // posts the reward report to Pangle and then fires onRewardArrived.
+                Method q = findMethodInHierarchy(a.getClass(), "q", int.class);
                 if (q == null) {
-                    log(Log.INFO, TAG, "TTRewardVideoActivity.q(int) not found on " + cn);
+                    log(Log.INFO, TAG, "pangle reward entry q(int) not found on " + cn);
                     continue;
                 }
                 q.setAccessible(true);
                 try {
                     q.invoke(a, 0);
-                    log(Log.INFO, TAG, "invoked " + cn + ".q(0)");
+                    log(Log.INFO, TAG, "invoked pangle reward entry " + cn + ".q(0)");
                     return true;
                 } catch (Throwable t) {
-                    log(Log.ERROR, TAG, "q(0) invoke failed", t);
+                    log(Log.ERROR, TAG, "pangle q(0) invoke failed on " + cn, t);
                 }
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "triggerSdkReward failed", t);
         }
         return false;
+    }
+
+    private static Method findMethodInHierarchy(Class<?> start, String name, Class<?> param) {
+        Class<?> c = start;
+        while (c != null && c != Object.class) {
+            try {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals(name) && m.getParameterTypes().length == 1
+                            && m.getParameterTypes()[0] == param) {
+                        return m;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            c = c.getSuperclass();
+        }
+        return null;
     }
 
     /**
@@ -658,6 +673,8 @@ public class ModernEntry extends XposedModule {
             map.put("transId", newTransId());
             return new Object[]{map};
         }
+        // LYRewardLoader$2.onReward(String transId)
+        if (ps.length == 1 && ps[0] == String.class) return new Object[]{newTransId()};
         return null;
     }
 

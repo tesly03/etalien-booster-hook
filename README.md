@@ -21,11 +21,16 @@
   | 优量汇 GDT | `v0.q$a.onADShow → onReward` |
   | 穿山甲自定义适配 | `OctopusRewardLoader$1$1.onRewardVideoAdShown → onRewarded` |
   | 快手 KS（跳转类广告） | `u0.m$b` 捕获 listener 后在展示时触发 `onRewardVerify()` |
+  | 穿山甲 Pangle 直投 | 展示时调用 `TTRewardVideoActivity.q(int)` 奖励入口 |
 
 - 未覆盖的广告网络**不再伪造成功**，广告会正常播完，由广告网络给出真实奖励回调后再关闭，
   保证「显示成功」一定对应「真实到账」。
 - 每次广告轮次使用独立 token，上一轮的定时器不会污染下一轮。
 - 保留：绕过每日次数、30 秒间隔、64 位检查；`getIsVerify()` 强制 true 避免失败提示。
+
+同时适用于两个入口：
+- PC 加速 →「看广告 领时长」（RewardVideoType.PC，加可暂停时长）
+- 手游加速 → 右上角「免」（RewardVideoType.MOBILE，24 小时免费会员）
 
 ## 构建
 GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地：
@@ -34,10 +39,10 @@ GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地：
 bash build.sh
 ```
 
-产物：`build/EtBoosterHook-v2.8.apk`
+产物：`build/EtBoosterHook-v3.0.apk`
 
 ## 安装
-1. 安装 `EtBoosterHook-v2.8.apk`。
+1. 安装 `EtBoosterHook-v3.0.apk`。
 2. LSPosed 管理器 → 模块 → 启用「外星仔助手」（包名 `top.etalien.hook`）。
 3. 作用域只勾选「外星仔加速器」（`com.etalien.booster`）。
 4. 强行停止并重开外星仔加速器。
