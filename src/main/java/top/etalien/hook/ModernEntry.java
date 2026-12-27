@@ -292,14 +292,56 @@ public class ModernEntry extends XposedModule {
             Bundle b = buildBundle();
             call(listener, "onRewardArrived", false, 0, b);
             call(listener, "onVideoComplete");
-            call(listener, "onSkippedVideo");
-            call(listener, "onAdClose");
-            closeOrResumeAd();
+            log(Log.INFO, TAG, "fake callbacks sent, flow=" + currentFlowName());
+            // The app's backup API call is asynchronous. Closing the ad immediately makes the
+            // activity's onResume read WaitReward/NoReward and show "获取奖励失败，请重试".
+            // Wait for the backup result (Reward/FloorReward/NoReward) before closing the ad.
+            waitFlowAndClose(listener, 80);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "fakeFlow failed", t);
-        } finally {
             IN_FAKE.set(Boolean.FALSE);
         }
+        // IN_FAKE stays true until the close sequence runs (waitFlowAndClose resets it)
+    }
+
+    private String currentFlowName() {
+        try {
+            Class<?> helper = Class.forName(CLS_HELPER, false, appCl);
+            Field f = helper.getDeclaredField("g");
+            f.setAccessible(true);
+            Object flow = f.get(null);
+            if (flow == null) return "null";
+            Method name = flow.getClass().getMethod("name");
+            return String.valueOf(name.invoke(flow));
+        } catch (Throwable t) {
+            return "unknown(" + t + ")";
+        }
+    }
+
+    private void waitFlowAndClose(final Object listener, final int tries) {
+        main.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String flow = currentFlowName();
+                    boolean done = "Reward".equals(flow) || "FloorReward".equals(flow)
+                            || "NoReward".equals(flow) || tries <= 0;
+                    if (done) {
+                        log(Log.INFO, TAG, "flow=" + flow + " (tries left=" + tries + "), closing ad");
+                        IN_FAKE.set(Boolean.FALSE);
+                        call(listener, "onSkippedVideo");
+                        call(listener, "onAdClose");
+                        closeOrResumeAd();
+                    } else {
+                        if (tries % 10 == 0) log(Log.INFO, TAG, "waiting reward flow, current=" + flow);
+                        waitFlowAndClose(listener, tries - 1);
+                    }
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "waitFlowAndClose failed", t);
+                    IN_FAKE.set(Boolean.FALSE);
+                }
+            }
+        }, 100);
     }
 
     private Object newListener(Object type, Object cb) throws Exception {

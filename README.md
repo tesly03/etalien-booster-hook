@@ -3,12 +3,13 @@
 仅保留**外星仔加速器**（`com.etalien.booster`）功能的独立 LSPosed 模块，用于修复 3.17.x（以 3.17.10 为目标）下「免广告领时长」失效。
 
 ## 重要：模块格式
-v2.0 起改用 **libxposed 现代 API 101** 模块格式（`META-INF/xposed/module.prop` + `java_init.list`），与 LSPosed 2.x 的模块识别方式一致，解决旧式 `assets/xposed_init` 在 LSPosed 2.x 中不显示/无法启用的问题。
+v2.1 起改用 **libxposed 现代 API 101** 模块格式（`META-INF/xposed/module.prop` + `java_init.list`），与 LSPosed 2.x 的模块识别方式一致，解决旧式 `assets/xposed_init` 在 LSPosed 2.x 中不显示/无法启用的问题。
 
 ## 功能
 - 免广告领时长：拦截激励视频展示回调，直接伪造完成/奖励回调；广告加载失败时也会走兜底合成回调。
 - 绕过应用内本地限制：每日调用次数、30 秒调用间隔、64 位设备检查。
-- 每次伪造带有新的 `transId`，避免旧模块使用固定 `transId=null` 造成补发接口去重失败。
+- 每次伪造带有新的 32 位十六进制 `transId`（与穿山甲 SDK 的 `trans_id` 格式一致），避免固定 `null` 被补发接口拒绝。
+- 等待补发接口返回、流程状态变为 Reward/FloorReward 后再关闭广告，避免页面 200ms 后读到 WaitReward 弹出「获取奖励失败，请重试」。
 - 拦截 `PcAdCallbackBackupResponse.getIsVerify()` 返回 true，避免「领取失败」提示。
 
 ## 构建
@@ -18,10 +19,10 @@ GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地执行
 bash build.sh
 ```
 
-产物：`build/EtBoosterHook-v2.0.apk`
+产物：`build/EtBoosterHook-v2.1.apk`
 
 ## 安装
-1. 先卸载旧版「外星仔助手」（如装过），再安装 `EtBoosterHook-v2.0.apk`。
+1. 先卸载旧版「外星仔助手」（如装过），再安装 `EtBoosterHook-v2.1.apk`。
 2. 打开 LSPosed 管理器 → 模块 → 找到「外星仔助手」（包名 `top.etalien.hook`）并启用。
    - 列表中不显示时：强行停止 LSPosed 管理器后重开，或重启手机。
    - 模块页搜索包名 `top.etalien.hook`。
