@@ -21,6 +21,6 @@ mkdir -p build/assets && cp assets/xposed_init build/assets/
 if [ ! -f keystore.jks ]; then
   keytool -genkeypair -keystore keystore.jks -alias etbooster -keyalg RSA -keysize 2048 -validity 10000 -storepass etbooster123 -keypass etbooster123 -dname "CN=EtBooster Hook" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks keystore.jks --ks-pass pass:etbooster123 --key-pass pass:etbooster123 --out build/EtBoosterHook-v1.0.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs build/EtBoosterHook-v1.0.apk | head -5
-ls -la build/EtBoosterHook-v1.0.apk
+"$BT/apksigner" sign --ks keystore.jks --ks-pass pass:etbooster123 --key-pass pass:etbooster123 --out build/EtBoosterHook-v1.1.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs build/EtBoosterHook-v1.1.apk | head -5
+ls -la build/EtBoosterHook-v1.1.apk

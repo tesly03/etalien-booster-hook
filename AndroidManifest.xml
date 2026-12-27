@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="top.etalien.hook"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <application
         android:label="@string/app_name"
@@ -11,5 +11,14 @@
         <meta-data android:name="xposeddescription" android:value="外星仔加速器免广告领时长修复模块（仅适配 com.etalien.booster 3.17.x）" />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope" android:resource="@array/xposedscope" />
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

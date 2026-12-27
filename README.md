@@ -15,13 +15,17 @@ GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地执行
 bash build.sh
 ```
 
-产物：`build/EtBoosterHook-v1.0.apk`
+产物：`build/EtBoosterHook-v1.1.apk`
 
-## 安装
-1. 在已安装 LSPosed 的设备上安装 `EtBoosterHook-v1.0.apk`。
-2. 打开 LSPosed，启用「外星仔助手」，作用域仅勾选「外星仔加速器」。
-3. 强行停止并重新打开外星仔加速器。
+## 安装与找不到模块的处理
+1. 安装 `EtBoosterHook-v1.1.apk`，安装后桌面会出现「外星仔助手」图标，先打开一次确认已安装成功。
+2. 打开 LSPosed 管理器 → 模块 → 找到「外星仔助手」（包名 `top.etalien.hook`）并启用。
+   - 如果列表没刷新：强行停止 LSPosed 管理器后重开，或重启手机。
+   - 也可以在模块页筛选/搜索包名 `top.etalien.hook`。
+3. 在作用域中只勾选「外星仔加速器」（`com.etalien.booster`）。
+4. 强行停止并重新打开外星仔加速器。
 
 ## 说明
 - 模块包名：`top.etalien.hook`，入口：`top.etalien.hook.MainHook`。
+- 旧式 Xposed API（api-82）模块，同时兼容 LSPosed 与经典 Xposed。
 - 仅声明 `com.etalien.booster` 作用域，不包含 HookVip 的任何其他应用功能。
