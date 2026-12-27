@@ -516,6 +516,94 @@ public class ModernEntry extends XposedModule {
                 "onRewardVideoAdShown", "onRewarded");
         // 灵叶 second path: GroMore adapter listener (covers builds where FWSDK$7$1 is not used)
         hookShowThenReward(cl, "cj.mobile.help.gromore.LYRewardLoader$2", "onShow", "onReward");
+        // 快手 KS: 跳转类广告（"看10秒拿奖励"），需要单独捕获 listener 后触发 onRewardVerify
+        hookKsTrigger(cl);
+    }
+
+    private volatile Object ksListener;
+
+    /**
+     * 快手 KS 的 GroMore bridge (u0.m$b)：
+     *   h()  -> 创建并注册 KsRewardVideoAd$RewardAdInteractionListener (u0.m$b$d$a)
+     *   i(Activity) -> showRewardVideoAd
+     * KS 的跳转类广告要求观看 10 秒或点击跳转才发奖励，这里在展示后直接触发 onRewardVerify。
+     */
+    private void hookKsTrigger(ClassLoader cl) {
+        try {
+            final Class<?> bridge = Class.forName("u0.m$b", false, cl);
+            int installed = 0;
+            for (final Method m : bridge.getDeclaredMethods()) {
+                String n = m.getName();
+                int pc = m.getParameterTypes().length;
+                if (n.equals("h") && pc == 0) {
+                    hook(m).intercept(chain -> {
+                        Object r = chain.proceed();
+                        try {
+                            Object self = chain.getThisObject();
+                            if (self != null) ksListener = findKsListener(self);
+                            log(Log.INFO, TAG, "ks listener captured: " + ksListener);
+                        } catch (Throwable t) {
+                            log(Log.ERROR, TAG, "ks listener capture failed", t);
+                        }
+                        return r;
+                    });
+                    installed++;
+                } else if (n.equals("i") && pc == 1) {
+                    hook(m).intercept(chain -> {
+                        Object r = chain.proceed();
+                        final Object l = ksListener;
+                        if (l != null) {
+                            main.postDelayed(() -> {
+                                try {
+                                    for (Method mm : l.getClass().getDeclaredMethods()) {
+                                        if (mm.getName().equals("onRewardVerify")
+                                                && mm.getParameterTypes().length == 0) {
+                                            mm.setAccessible(true);
+                                            mm.invoke(l);
+                                            ADN_TRIGGER_FIRED = true;
+                                            log(Log.INFO, TAG, "adn reward triggered: ks onRewardVerify");
+                                            return;
+                                        }
+                                    }
+                                    log(Log.INFO, TAG, "ks onRewardVerify not found on " + l.getClass().getName());
+                                } catch (Throwable t) {
+                                    log(Log.ERROR, TAG, "ks reward trigger failed", t);
+                                }
+                            }, 400);
+                        }
+                        return r;
+                    });
+                    installed++;
+                }
+            }
+            log(Log.INFO, TAG, "ks trigger installed (" + installed + " methods)");
+        } catch (Throwable t) {
+            log(Log.INFO, TAG, "ks trigger skipped: " + t);
+        }
+    }
+
+    /** Walk the bridge object's fields looking for the KS reward interaction listener instance. */
+    private Object findKsListener(Object bridge) {
+        try {
+            for (Field f : bridge.getClass().getDeclaredFields()) {
+                f.setAccessible(true);
+                Object v;
+                try { v = f.get(bridge); } catch (Throwable ignored) { continue; }
+                if (v == null) continue;
+                String cn = v.getClass().getName();
+                if (cn.endsWith("$a") && cn.contains("m$b$d")) return v;
+                // one level deeper: u0.m$b$d holds the listener in its own field
+                for (Field f2 : v.getClass().getDeclaredFields()) {
+                    f2.setAccessible(true);
+                    Object v2;
+                    try { v2 = f2.get(v); } catch (Throwable ignored) { continue; }
+                    if (v2 == null) continue;
+                    String cn2 = v2.getClass().getName();
+                    if (cn2.endsWith("$a") && cn2.contains("m$b$d")) return v2;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private void hookShowThenReward(ClassLoader cl, String className, String showMethod, String rewardMethod) {

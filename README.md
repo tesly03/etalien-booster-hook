@@ -20,6 +20,7 @@
   | 灵叶（GroMore 适配层） | `cj.mobile.help.gromore.LYRewardLoader$2.onShow → onReward` |
   | 优量汇 GDT | `v0.q$a.onADShow → onReward` |
   | 穿山甲自定义适配 | `OctopusRewardLoader$1$1.onRewardVideoAdShown → onRewarded` |
+  | 快手 KS（跳转类广告） | `u0.m$b` 捕获 listener 后在展示时触发 `onRewardVerify()` |
 
 - 未覆盖的广告网络**不再伪造成功**，广告会正常播完，由广告网络给出真实奖励回调后再关闭，
   保证「显示成功」一定对应「真实到账」。
@@ -33,10 +34,10 @@ GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地：
 bash build.sh
 ```
 
-产物：`build/EtBoosterHook-v2.7.apk`
+产物：`build/EtBoosterHook-v2.8.apk`
 
 ## 安装
-1. 安装 `EtBoosterHook-v2.7.apk`。
+1. 安装 `EtBoosterHook-v2.8.apk`。
 2. LSPosed 管理器 → 模块 → 启用「外星仔助手」（包名 `top.etalien.hook`）。
 3. 作用域只勾选「外星仔加速器」（`com.etalien.booster`）。
 4. 强行停止并重开外星仔加速器。
