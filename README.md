@@ -1,0 +1,27 @@
+# 外星仔助手（EtBoosterHook）
+
+仅保留**外星仔加速器**（`com.etalien.booster`）功能的独立 LSPosed / Xposed 模块，用于修复 3.17.x（以 3.17.10 为目标）下「免广告领时长」失效。
+
+## 功能
+- 免广告领时长：拦截激励视频展示回调，直接伪造完成/奖励回调；广告加载失败时也会走兜底合成回调。
+- 绕过应用内本地限制：每日调用次数、30 秒调用间隔、64 位设备检查。
+- 每次伪造带有新的 `transId`，避免旧模块使用固定 `transId=null` 造成补发接口去重失败。
+- 拦截 `PcAdCallbackBackupResponse.getIsVerify()` 返回 true，避免「领取失败」提示。
+
+## 构建
+GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地执行：
+
+```bash
+bash build.sh
+```
+
+产物：`build/EtBoosterHook-v1.0.apk`
+
+## 安装
+1. 在已安装 LSPosed 的设备上安装 `EtBoosterHook-v1.0.apk`。
+2. 打开 LSPosed，启用「外星仔助手」，作用域仅勾选「外星仔加速器」。
+3. 强行停止并重新打开外星仔加速器。
+
+## 说明
+- 模块包名：`top.etalien.hook`，入口：`top.etalien.hook.MainHook`。
+- 仅声明 `com.etalien.booster` 作用域，不包含 HookVip 的任何其他应用功能。
