@@ -36,6 +36,8 @@ public class ModernEntry extends XposedModule {
 
     private static final ThreadLocal<Boolean> IN_FAKE = new ThreadLocal<Boolean>();
     private static final ThreadLocal<Boolean> LOAD_FAKED = new ThreadLocal<Boolean>();
+    private static final ThreadLocal<Boolean> SDK_TRIGGERED = new ThreadLocal<Boolean>();
+    private static final ThreadLocal<Boolean> AD_CLOSED = new ThreadLocal<Boolean>();
     private static volatile boolean FAKE_ACTIVE = false;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<Class<?>> hookedListeners = new HashSet<Class<?>>();
@@ -91,6 +93,8 @@ public class ModernEntry extends XposedModule {
                     setStaticLong(helper, "k", 0L);
                     setStaticInt(helper, "l", 0);
                     LOAD_FAKED.set(Boolean.FALSE);
+                    SDK_TRIGGERED.set(Boolean.FALSE);
+                    AD_CLOSED.set(Boolean.FALSE);
                 } catch (Throwable ignored) {}
                 return chain.proceed();
             });
@@ -319,9 +323,29 @@ public class ModernEntry extends XposedModule {
                 if (m.getName().equals("onAdShow")) {
                     hook(m).intercept(chain -> {
                         Object r = chain.proceed();
-                        if (!Boolean.TRUE.equals(IN_FAKE.get())) {
-                            log(Log.INFO, TAG, "onAdShow -> fake reward flow");
-                            fakeFlow(chain.getThisObject());
+                        final Object target = chain.getThisObject();
+                        if (!Boolean.TRUE.equals(IN_FAKE.get()) && !Boolean.TRUE.equals(SDK_TRIGGERED.get())) {
+                            SDK_TRIGGERED.set(Boolean.TRUE);
+                            boolean ok = triggerSdkReward();
+                            log(Log.INFO, TAG, "onAdShow -> triggerSdkReward=" + ok);
+                            main.postDelayed(() -> {
+                                try {
+                                    if (Boolean.TRUE.equals(AD_CLOSED.get())) return;
+                                    String flow = currentFlowName();
+                                    log(Log.INFO, TAG, "post-SDK-reward check flow=" + flow);
+                                    if ("Reward".equals(flow) || "FloorReward".equals(flow)) {
+                                        AD_CLOSED.set(Boolean.TRUE);
+                                        call(target, "onSkippedVideo");
+                                        call(target, "onAdClose");
+                                        closeAdNow();
+                                    } else {
+                                        log(Log.INFO, TAG, "SDK reward not arrived, fallback to fakeFlow");
+                                        fakeFlow(target);
+                                    }
+                                } catch (Throwable t) {
+                                    log(Log.ERROR, TAG, "post-SDK-reward check failed", t);
+                                }
+                            }, 3500);
                         }
                         return r;
                     });
@@ -348,11 +372,12 @@ public class ModernEntry extends XposedModule {
                         // Bundle was mutated in place; no need to pass a modified args array
                         // (passing boxed primitive args to proceed(Object[]) can fail on some API 101 builds).
                         Object r = chain.proceed();
-                        if (!Boolean.TRUE.equals(IN_FAKE.get())) {
+                        if (!Boolean.TRUE.equals(IN_FAKE.get()) && !Boolean.TRUE.equals(AD_CLOSED.get())) {
+                            AD_CLOSED.set(Boolean.TRUE);
                             log(Log.INFO, TAG, "real onRewardArrived -> close ad");
                             call(chain.getThisObject(), "onSkippedVideo");
                             call(chain.getThisObject(), "onAdClose");
-                            closeOrResumeAd();
+                            closeAdNow();
                         }
                         return r;
                     });
@@ -377,6 +402,7 @@ public class ModernEntry extends XposedModule {
             // running in its own coroutine and the response hook (getIsVerify) also forces FloorReward.
             forceFlow("FloorReward");
             log(Log.INFO, TAG, "fake callbacks sent, forced flow=" + currentFlowName());
+            AD_CLOSED.set(Boolean.TRUE);
             call(listener, "onSkippedVideo");
             call(listener, "onAdClose");
             closeAdNow();
@@ -385,6 +411,43 @@ public class ModernEntry extends XposedModule {
             log(Log.ERROR, TAG, "fakeFlow failed", t);
             IN_FAKE.set(Boolean.FALSE);
         }
+    }
+
+    /**
+     * Ask the Pangle SDK itself to run its reward verification/report flow early instead of
+     * faking the app callback. In Pangle 3.17.x this is TTRewardVideoActivity.q(int).
+     */
+    private boolean triggerSdkReward() {
+        try {
+            for (Activity a : allActivities()) {
+                String cn = a.getClass().getName();
+                if (!cn.contains("TTRewardVideoActivity")) continue;
+                Class<?> c = a.getClass();
+                Method q = null;
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals("q") && m.getParameterTypes().length == 1
+                            && m.getParameterTypes()[0] == int.class) {
+                        q = m;
+                        break;
+                    }
+                }
+                if (q == null) {
+                    log(Log.INFO, TAG, "TTRewardVideoActivity.q(int) not found on " + cn);
+                    continue;
+                }
+                q.setAccessible(true);
+                try {
+                    q.invoke(a, 0);
+                    log(Log.INFO, TAG, "invoked " + cn + ".q(0)");
+                    return true;
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "q(0) invoke failed", t);
+                }
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "triggerSdkReward failed", t);
+        }
+        return false;
     }
 
     private void forceFlow(String enumName) {
