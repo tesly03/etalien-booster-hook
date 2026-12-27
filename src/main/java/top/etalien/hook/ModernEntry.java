@@ -39,6 +39,13 @@ public class ModernEntry extends XposedModule {
     private static final ThreadLocal<Boolean> SDK_TRIGGERED = new ThreadLocal<Boolean>();
     private static final ThreadLocal<Boolean> AD_CLOSED = new ThreadLocal<Boolean>();
     private static volatile boolean FAKE_ACTIVE = false;
+    /** Monotonic ad round id; a stale timer from a previous round must never act. */
+    private static final java.util.concurrent.atomic.AtomicInteger ROUND =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    /** True once the SDK delivered a genuine (non-faked) reward callback. */
+    private static volatile boolean REAL_REWARD_ARRIVED = false;
+    /** True once an ad-network specific reward trigger has been fired for this round. */
+    private static volatile boolean ADN_TRIGGER_FIRED = false;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<Class<?>> hookedListeners = new HashSet<Class<?>>();
     private final Set<Class<?>> hookedAdClasses = new HashSet<Class<?>>();
@@ -95,6 +102,9 @@ public class ModernEntry extends XposedModule {
                     LOAD_FAKED.set(Boolean.FALSE);
                     SDK_TRIGGERED.set(Boolean.FALSE);
                     AD_CLOSED.set(Boolean.FALSE);
+                    ROUND.incrementAndGet();
+                    REAL_REWARD_ARRIVED = false;
+                    ADN_TRIGGER_FIRED = false;
                 } catch (Throwable ignored) {}
                 return chain.proceed();
             });
@@ -214,6 +224,12 @@ public class ModernEntry extends XposedModule {
             log(Log.ERROR, TAG, "hook config failed", t);
         }
 
+        // 6.5) Per-ad-network REAL reward triggers.
+        // Each GroMore custom adapter exposes a "show" callback and a "reward" callback.
+        // Firing the reward callback right after show makes the ad network run its own
+        // reward verification / server-side report, so the server actually credits the time.
+        installAdnTriggers(cl);
+
         // 7) Flow consumers: while a fake reward is in progress, never let the UI see failure
         // states (WaitReward/NoReward) and never show "获取奖励失败，请重试".
         try {
@@ -326,21 +342,37 @@ public class ModernEntry extends XposedModule {
                         final Object target = chain.getThisObject();
                         if (!Boolean.TRUE.equals(IN_FAKE.get()) && !Boolean.TRUE.equals(SDK_TRIGGERED.get())) {
                             SDK_TRIGGERED.set(Boolean.TRUE);
+                            final int token = ROUND.incrementAndGet();
+                            REAL_REWARD_ARRIVED = false;
+                            ADN_TRIGGER_FIRED = false;
                             boolean ok = triggerSdkReward();
-                            log(Log.INFO, TAG, "onAdShow -> triggerSdkReward=" + ok);
+                            log(Log.INFO, TAG, "onAdShow round=" + token + " triggerSdkReward=" + ok);
                             main.postDelayed(() -> {
                                 try {
+                                    if (ROUND.get() != token) {
+                                        log(Log.INFO, TAG, "stale round " + token + " (now " + ROUND.get() + "), skip");
+                                        return;
+                                    }
+                                    if (REAL_REWARD_ARRIVED) {
+                                        log(Log.INFO, TAG, "real reward already arrived, skip fallback");
+                                        return;
+                                    }
                                     if (Boolean.TRUE.equals(AD_CLOSED.get())) return;
                                     String flow = currentFlowName();
-                                    log(Log.INFO, TAG, "post-SDK-reward check flow=" + flow);
+                                    log(Log.INFO, TAG, "post-check round=" + token + " flow=" + flow
+                                            + " adnTrigger=" + ADN_TRIGGER_FIRED);
                                     if ("Reward".equals(flow) || "FloorReward".equals(flow)) {
                                         AD_CLOSED.set(Boolean.TRUE);
                                         call(target, "onSkippedVideo");
                                         call(target, "onAdClose");
                                         closeAdNow();
                                     } else {
-                                        log(Log.INFO, TAG, "SDK reward not arrived, fallback to fakeFlow");
-                                        fakeFlow(target);
+                                        // No ad-network reward trigger matched this round.
+                                        // Do NOT fake a success: a faked callback shows "成功" but the
+                                        // server never credits the time. Let the ad keep playing so the
+                                        // ad network can deliver its genuine reward callback.
+                                        log(Log.INFO, TAG, "no adn trigger for this network -> "
+                                                + "letting the ad play out for a genuine reward");
                                     }
                                 } catch (Throwable t) {
                                     log(Log.ERROR, TAG, "post-SDK-reward check failed", t);
@@ -371,6 +403,21 @@ public class ModernEntry extends XposedModule {
                         } catch (Throwable ignored) {}
                         // Bundle was mutated in place; no need to pass a modified args array
                         // (passing boxed primitive args to proceed(Object[]) can fail on some API 101 builds).
+                        boolean genuine = false;
+                        try {
+                            for (Object a : args) {
+                                if (a instanceof Bundle) {
+                                    Bundle b = (Bundle) a;
+                                    String adn = b.getString("adnName");
+                                    genuine = (adn != null && !"pangle".equals(adn))
+                                            || b.containsKey("reward_extra_key_reward_name");
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                        if (genuine && !Boolean.TRUE.equals(IN_FAKE.get())) {
+                            REAL_REWARD_ARRIVED = true;
+                            log(Log.INFO, TAG, "GENUINE reward callback arrived (adn verified)");
+                        }
                         Object r = chain.proceed();
                         if (!Boolean.TRUE.equals(IN_FAKE.get()) && !Boolean.TRUE.equals(AD_CLOSED.get())) {
                             AD_CLOSED.set(Boolean.TRUE);
@@ -448,6 +495,82 @@ public class ModernEntry extends XposedModule {
             log(Log.ERROR, TAG, "triggerSdkReward failed", t);
         }
         return false;
+    }
+
+    /**
+     * Install show -> reward triggers for every GroMore custom adapter we know about.
+     * The reward callback is what each ad network uses to run its own reward verification
+     * and server-side report; firing it early is what makes the server credit the time.
+     */
+    private void installAdnTriggers(ClassLoader cl) {
+        // 灵叶 / PTG (sdk 7007): FWSDK$7$1.onRewardVerify builds the signed reward request
+        // and calls the linye reward service, then reports the reward to GroMore.
+        hookShowThenReward(cl, "cj.mobile.ad.FWSDK$7$1", "onAdShow", "onRewardVerify");
+        // 贝子 (sdk 4335)
+        hookShowThenReward(cl, "com.bytedance.msdk.adapter.beizi.BeiZiCustomRewardVideoLoader$1$1",
+                "onRewardedVideoAdShown", "onRewarded");
+        // 优量汇 GDT (GroMore adapter, obfuscated)
+        hookShowThenReward(cl, "v0.q$a", "onADShow", "onReward");
+        // 穿山甲 Pangle 自定义适配
+        hookShowThenReward(cl, "com.octopus.ad.gromore.OctopusRewardLoader$1$1",
+                "onRewardVideoAdShown", "onRewarded");
+        // 灵叶 second path: GroMore adapter listener (covers builds where FWSDK$7$1 is not used)
+        hookShowThenReward(cl, "cj.mobile.help.gromore.LYRewardLoader$2", "onShow", "onReward");
+    }
+
+    private void hookShowThenReward(ClassLoader cl, String className, String showMethod, String rewardMethod) {
+        try {
+            final Class<?> c = Class.forName(className, false, cl);
+            for (final Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals(showMethod)) continue;
+                hook(m).intercept(chain -> {
+                    Object r = chain.proceed();
+                    final Object self = chain.getThisObject();
+                    if (self != null) {
+                        main.postDelayed(() -> invokeAdnReward(self, rewardMethod), 300);
+                    }
+                    return r;
+                });
+                log(Log.INFO, TAG, "adn trigger installed: " + className + "." + showMethod
+                        + " -> " + rewardMethod);
+                return;
+            }
+            log(Log.INFO, TAG, "adn trigger: " + showMethod + " not found on " + className);
+        } catch (Throwable t) {
+            log(Log.INFO, TAG, "adn trigger skipped " + className + ": " + t);
+        }
+    }
+
+    private void invokeAdnReward(Object self, String rewardMethod) {
+        try {
+            for (Method mm : self.getClass().getDeclaredMethods()) {
+                if (!mm.getName().equals(rewardMethod)) continue;
+                Class<?>[] ps = mm.getParameterTypes();
+                Object[] argv = buildAdnRewardArgs(ps);
+                if (argv == null) continue;
+                mm.setAccessible(true);
+                mm.invoke(self, argv);
+                ADN_TRIGGER_FIRED = true;
+                log(Log.INFO, TAG, "adn reward triggered: " + self.getClass().getName()
+                        + "." + rewardMethod);
+                return;
+            }
+            log(Log.INFO, TAG, "adn reward method not found: " + rewardMethod
+                    + " on " + self.getClass().getName());
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "adn reward trigger failed: " + rewardMethod, t);
+        }
+    }
+
+    private Object[] buildAdnRewardArgs(Class<?>[] ps) {
+        if (ps.length == 0) return new Object[0];
+        if (ps.length == 2 && ps[0] == boolean.class) return new Object[]{Boolean.TRUE, null};
+        if (ps.length == 1 && Map.class.isAssignableFrom(ps[0])) {
+            Map<String, Object> map = new java.util.HashMap<String, Object>();
+            map.put("transId", newTransId());
+            return new Object[]{map};
+        }
+        return null;
     }
 
     private void forceFlow(String enumName) {

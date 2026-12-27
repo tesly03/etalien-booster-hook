@@ -1,38 +1,53 @@
 # 外星仔助手（EtBoosterHook）
 
-仅保留**外星仔加速器**（`com.etalien.booster`）功能的独立 LSPosed 模块，用于修复 3.17.x（以 3.17.10 为目标）下「免广告领时长」失效。
+仅保留**外星仔加速器**（`com.etalien.booster`）功能的独立 LSPosed 模块，修复 3.17.x（目标 3.17.10）下「免广告领时长」失效。
 
-## 重要：模块格式
-v2.4 起改用 **libxposed 现代 API 101** 模块格式（`META-INF/xposed/module.prop` + `java_init.list`），与 LSPosed 2.x 的模块识别方式一致，解决旧式 `assets/xposed_init` 在 LSPosed 2.x 中不显示/无法启用的问题。
+## 模块格式
+使用 **libxposed 现代 API 101**（`META-INF/xposed/module.prop` + `java_init.list`），与 LSPosed 2.x 的模块识别方式一致。
 
-## 功能
-- 免广告领时长：拦截激励视频展示回调，直接伪造完成/奖励回调；广告加载失败时也会走兜底合成回调。
-- 绕过应用内本地限制：每日调用次数、30 秒调用间隔、64 位设备检查。
-- 每次伪造带有新的 32 位十六进制 `transId`（与穿山甲 SDK 的 `trans_id` 格式一致），避免固定 `null` 被补发接口拒绝。
-- 伪造回调后立即将广告流程状态置为 `FloorReward`，并主动 finish 穿山甲广告 Activity，无需等广告播完；页面 200ms 后读到成功状态。
-- 修复 libxposed API 101 下 `proceed(Object[])` 传原始类型参数可能失败的问题，改用原地修改 Bundle 后 `proceed()`。
-- 广告展示时直接反射调用穿山甲 `TTRewardVideoActivity.q(0)`，让 SDK 自己走奖励校验/上报流程（生成 trans_id 并触发其服务端回调），3.5 秒内未成功再降级为伪造回调。
-- 额外 Hook 流程消费端（`RewardVideoHelper` 的 ETADFlow setter、手机任务页 P0、PC 首页/翻译页的 ETADFlow UI 处理），伪造奖励期间一律把 WaitReward/NoReward 映射为 FloorReward，确保不弹「获取奖励失败，请重试」。
-- 拦截 `PcAdCallbackBackupResponse.getIsVerify()` 返回 true，避免「领取失败」提示。
+## 工作原理
+外星仔的时长由服务端记账，App 自己的 `postADRewardBackup` 补发接口在伪造回调时返回 HTTP 500，
+所以只伪造 UI 回调只会「显示成功但不到账」。本模块改为**让广告网络自己走真实奖励流程**：
+
+- 在每个 GroMore 自定义适配器的「展示」回调后约 0.3 秒，直接调用该适配器的「奖励」回调，
+  使广告网络执行自己的奖励校验与服务端上报（SSV），服务端才会真正记账。
+- 已覆盖的广告网络触发器：
+
+  | 广告网络 | 触发器 |
+  |---|---|
+  | 贝子 beizi | `BeiZiCustomRewardVideoLoader$1$1.onRewardedVideoAdShown → onRewarded` |
+  | 灵叶 linye / PTG | `cj.mobile.ad.FWSDK$7$1.onAdShow → onRewardVerify` |
+  | 灵叶（GroMore 适配层） | `cj.mobile.help.gromore.LYRewardLoader$2.onShow → onReward` |
+  | 优量汇 GDT | `v0.q$a.onADShow → onReward` |
+  | 穿山甲自定义适配 | `OctopusRewardLoader$1$1.onRewardVideoAdShown → onRewarded` |
+
+- 未覆盖的广告网络**不再伪造成功**，广告会正常播完，由广告网络给出真实奖励回调后再关闭，
+  保证「显示成功」一定对应「真实到账」。
+- 每次广告轮次使用独立 token，上一轮的定时器不会污染下一轮。
+- 保留：绕过每日次数、30 秒间隔、64 位检查；`getIsVerify()` 强制 true 避免失败提示。
 
 ## 构建
-GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地执行：
+GitHub Actions 自动构建（`.github/workflows/build.yml`），或本地：
 
 ```bash
 bash build.sh
 ```
 
-产物：`build/EtBoosterHook-v2.4.apk`
+产物：`build/EtBoosterHook-v2.7.apk`
 
 ## 安装
-1. 先卸载旧版「外星仔助手」（如装过），再安装 `EtBoosterHook-v2.4.apk`。
-2. 打开 LSPosed 管理器 → 模块 → 找到「外星仔助手」（包名 `top.etalien.hook`）并启用。
-   - 列表中不显示时：强行停止 LSPosed 管理器后重开，或重启手机。
-   - 模块页搜索包名 `top.etalien.hook`。
-3. 在作用域中只勾选「外星仔加速器」（`com.etalien.booster`）。
-4. 强行停止并重新打开外星仔加速器。
-5. 设备上需 LSPosed 2.x（支持 libxposed API 101）。
+1. 安装 `EtBoosterHook-v2.7.apk`。
+2. LSPosed 管理器 → 模块 → 启用「外星仔助手」（包名 `top.etalien.hook`）。
+3. 作用域只勾选「外星仔加速器」（`com.etalien.booster`）。
+4. 强行停止并重开外星仔加速器。
+
+## 判断是否真的到账
+看 App 顶部「可暂停时长」是否按 20/30 分钟实际增加，以及阶段次数（x / 9）是否前进。
+LSPosed 日志过滤 `EtBoosterHook`：
+- `adn reward triggered: ...` → 触发器命中
+- `GENUINE reward callback arrived` → 广告网络给出了真实奖励
+- `no adn trigger for this network` → 该网络未覆盖，广告播完等真实奖励
 
 ## 说明
-- 模块包名：`top.etalien.hook`，现代 API 入口：`top.etalien.hook.ModernEntry`。
-- 仅声明 `com.etalien.booster` 作用域，不包含 HookVip 的任何其他应用功能。
+- 模块包名：`top.etalien.hook`，入口：`top.etalien.hook.ModernEntry`
+- 仅声明 `com.etalien.booster` 作用域，不包含 HookVip 的任何其他应用功能
