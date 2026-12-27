@@ -1,0 +1,40 @@
+name: Build Xposed Module
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install platform and build-tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build APK
+        run: bash build.sh
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EtBoosterHook-apk
+          path: build/EtBoosterHook-v1.0.apk
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: 外星仔助手 v1.0.${{ github.run_number }}
+          body: |
+            仅包含外星仔加速器（com.etalien.booster）免广告领时长修复功能。
+            适配 3.17.x（目标 3.17.10），基于 LSPosed/Xposed API 82。
+            安装后在 LSPosed 中勾选「外星仔加速器」作用域即可。
+          files: build/EtBoosterHook-v1.0.apk
