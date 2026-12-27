@@ -36,6 +36,7 @@ public class ModernEntry extends XposedModule {
 
     private static final ThreadLocal<Boolean> IN_FAKE = new ThreadLocal<Boolean>();
     private static final ThreadLocal<Boolean> LOAD_FAKED = new ThreadLocal<Boolean>();
+    private static volatile boolean FAKE_ACTIVE = false;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Set<Class<?>> hookedListeners = new HashSet<Class<?>>();
     private final Set<Class<?>> hookedAdClasses = new HashSet<Class<?>>();
@@ -208,6 +209,82 @@ public class ModernEntry extends XposedModule {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hook config failed", t);
         }
+
+        // 7) Flow consumers: while a fake reward is in progress, never let the UI see failure
+        // states (WaitReward/NoReward) and never show "获取奖励失败，请重试".
+        try {
+            final Class<?> flowCls = Class.forName("com.etalien.booster.entity.ETADFlow", false, cl);
+            // RewardVideoHelper.l(ETADFlow) - also covers builds where the method name is different
+            final Class<?> helper = Class.forName(CLS_HELPER, false, cl);
+            for (Method m : helper.getDeclaredMethods()) {
+                if (m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == flowCls) {
+                    hook(m).intercept(chain -> {
+                        if (FAKE_ACTIVE) {
+                            String n = enumName(chain.getArg(0));
+                            if ("NoReward".equals(n) || "WaitReward".equals(n)) {
+                                Object good = flowConstant(flowCls, "FloorReward");
+                                if (good != null) return chain.proceed(new Object[]{good});
+                            }
+                        }
+                        return chain.proceed();
+                    });
+                }
+            }
+            // MobleADTaskListAndProductActivity.P0(ETADFlow, boolean)
+            hookFlowConsumer("com.etalien.booster.ui.MobleADTaskListAndProductActivity", cl, flowCls, 2);
+            // PcHomeFragment / TranslateADFragment single-ETADFlow UI handlers
+            hookFlowConsumer("com.etalien.booster.ui.PcHomeFragment", cl, flowCls, 1);
+            hookFlowConsumer("com.etalien.booster.ui.TranslateADFragment", cl, flowCls, 1);
+            log(Log.INFO, TAG, "flow consumer hooks installed");
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "hook flow consumers failed", t);
+        }
+    }
+
+    private void hookFlowConsumer(String className, ClassLoader cl, final Class<?> flowCls, int paramCount) {
+        try {
+            Class<?> c = Class.forName(className, false, cl);
+            for (final Method m : c.getDeclaredMethods()) {
+                if (m.getParameterTypes().length != paramCount) continue;
+                if (m.getParameterTypes()[0] != flowCls) continue;
+                if (paramCount == 2 && m.getParameterTypes()[1] != boolean.class) continue;
+                hook(m).intercept(chain -> {
+                    if (FAKE_ACTIVE) {
+                        String n = enumName(chain.getArg(0));
+                        if (!"Reward".equals(n) && !"FloorReward".equals(n)) {
+                            Object good = flowConstant(flowCls, "FloorReward");
+                            if (good != null) {
+                                if (paramCount == 1) return chain.proceed(new Object[]{good});
+                                Object[] na = chain.getArgs().toArray(new Object[0]);
+                                na[0] = good;
+                                return chain.proceed(na);
+                            }
+                        }
+                    }
+                    return chain.proceed();
+                });
+            }
+        } catch (Throwable t) {
+            log(Log.INFO, TAG, "hookFlowConsumer " + className + " skipped: " + t);
+        }
+    }
+
+    private static Object flowConstant(Class<?> flowCls, String name) {
+        try {
+            Field f = flowCls.getField(name);
+            return f.get(null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String enumName(Object flow) {
+        if (flow == null) return "null";
+        try {
+            return String.valueOf(flow.getClass().getMethod("name").invoke(flow));
+        } catch (Throwable t) {
+            return String.valueOf(flow);
+        }
     }
 
     private void hookAdObject(final Object ad) {
@@ -289,6 +366,8 @@ public class ModernEntry extends XposedModule {
     private void fakeFlow(final Object listener) {
         if (listener == null || Boolean.TRUE.equals(IN_FAKE.get())) return;
         IN_FAKE.set(Boolean.TRUE);
+        FAKE_ACTIVE = true;
+        main.postDelayed(() -> FAKE_ACTIVE = false, 15000);
         try {
             call(listener, "onAdVideoBarClick");
             Bundle b = buildBundle();
@@ -315,10 +394,29 @@ public class ModernEntry extends XposedModule {
             af.setAccessible(true);
             Object inst = af.get(null);
             Class<?> flowCls = Class.forName("com.etalien.booster.entity.ETADFlow", false, appCl);
-            Field ef = flowCls.getDeclaredField(enumName);
-            ef.setAccessible(true);
-            Object flow = ef.get(null);
-            call(inst, "l", flow);
+            Object flow = flowConstant(flowCls, enumName);
+            if (flow == null) {
+                log(Log.ERROR, TAG, "forceFlow: enum " + enumName + " not found");
+                return;
+            }
+            // find setter by signature (name may differ between 3.17.x builds)
+            Method setter = null;
+            for (Method m : helper.getDeclaredMethods()) {
+                if (m.getParameterTypes().length == 1 && m.getParameterTypes()[0] == flowCls) {
+                    setter = m;
+                    break;
+                }
+            }
+            if (setter != null) {
+                setter.setAccessible(true);
+                setter.invoke(inst, flow);
+                log(Log.INFO, TAG, "forceFlow via " + setter.getName());
+            } else {
+                Field gf = helper.getDeclaredField("g");
+                gf.setAccessible(true);
+                gf.set(null, flow);
+                log(Log.INFO, TAG, "forceFlow via static field g");
+            }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "forceFlow failed: " + t);
         }
