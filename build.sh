@@ -23,6 +23,6 @@ cp build/base.apk build/unsigned.apk
 if [ ! -f keystore.jks ]; then
   keytool -genkeypair -keystore keystore.jks -alias etbooster -keyalg RSA -keysize 2048 -validity 10000 -storepass etbooster123 -keypass etbooster123 -dname "CN=EtBooster Hook" >/dev/null 2>&1
 fi
-"$BT/apksigner" sign --ks keystore.jks --ks-pass pass:etbooster123 --key-pass pass:etbooster123 --out build/EtBoosterHook-v2.1.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs build/EtBoosterHook-v2.1.apk | head -5
-unzip -l build/EtBoosterHook-v2.1.apk | tail -14
+"$BT/apksigner" sign --ks keystore.jks --ks-pass pass:etbooster123 --key-pass pass:etbooster123 --out build/EtBoosterHook-v2.2.apk build/aligned.apk
+"$BT/apksigner" verify --print-certs build/EtBoosterHook-v2.2.apk | head -5
+unzip -l build/EtBoosterHook-v2.2.apk | tail -14

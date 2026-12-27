@@ -268,7 +268,9 @@ public class ModernEntry extends XposedModule {
                                 }
                             }
                         } catch (Throwable ignored) {}
-                        Object r = chain.proceed(args);
+                        // Bundle was mutated in place; no need to pass a modified args array
+                        // (passing boxed primitive args to proceed(Object[]) can fail on some API 101 builds).
+                        Object r = chain.proceed();
                         if (!Boolean.TRUE.equals(IN_FAKE.get())) {
                             log(Log.INFO, TAG, "real onRewardArrived -> close ad");
                             call(chain.getThisObject(), "onSkippedVideo");
@@ -292,16 +294,34 @@ public class ModernEntry extends XposedModule {
             Bundle b = buildBundle();
             call(listener, "onRewardArrived", false, 0, b);
             call(listener, "onVideoComplete");
-            log(Log.INFO, TAG, "fake callbacks sent, flow=" + currentFlowName());
-            // The app's backup API call is asynchronous. Closing the ad immediately makes the
-            // activity's onResume read WaitReward/NoReward and show "获取奖励失败，请重试".
-            // Wait for the backup result (Reward/FloorReward/NoReward) before closing the ad.
-            waitFlowAndClose(listener, 80);
+            // Force the app's ad-flow state to success immediately. The backup API request keeps
+            // running in its own coroutine and the response hook (getIsVerify) also forces FloorReward.
+            forceFlow("FloorReward");
+            log(Log.INFO, TAG, "fake callbacks sent, forced flow=" + currentFlowName());
+            call(listener, "onSkippedVideo");
+            call(listener, "onAdClose");
+            closeAdNow();
+            main.postDelayed(() -> IN_FAKE.set(Boolean.FALSE), 500);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "fakeFlow failed", t);
             IN_FAKE.set(Boolean.FALSE);
         }
-        // IN_FAKE stays true until the close sequence runs (waitFlowAndClose resets it)
+    }
+
+    private void forceFlow(String enumName) {
+        try {
+            Class<?> helper = Class.forName(CLS_HELPER, false, appCl);
+            Field af = helper.getDeclaredField("a");
+            af.setAccessible(true);
+            Object inst = af.get(null);
+            Class<?> flowCls = Class.forName("com.etalien.booster.entity.ETADFlow", false, appCl);
+            Field ef = flowCls.getDeclaredField(enumName);
+            ef.setAccessible(true);
+            Object flow = ef.get(null);
+            call(inst, "l", flow);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "forceFlow failed: " + t);
+        }
     }
 
     private String currentFlowName() {
@@ -318,30 +338,74 @@ public class ModernEntry extends XposedModule {
         }
     }
 
-    private void waitFlowAndClose(final Object listener, final int tries) {
-        main.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    String flow = currentFlowName();
-                    boolean done = "Reward".equals(flow) || "FloorReward".equals(flow)
-                            || "NoReward".equals(flow) || tries <= 0;
-                    if (done) {
-                        log(Log.INFO, TAG, "flow=" + flow + " (tries left=" + tries + "), closing ad");
-                        IN_FAKE.set(Boolean.FALSE);
-                        call(listener, "onSkippedVideo");
-                        call(listener, "onAdClose");
-                        closeOrResumeAd();
-                    } else {
-                        if (tries % 10 == 0) log(Log.INFO, TAG, "waiting reward flow, current=" + flow);
-                        waitFlowAndClose(listener, tries - 1);
-                    }
-                } catch (Throwable t) {
-                    log(Log.ERROR, TAG, "waitFlowAndClose failed", t);
-                    IN_FAKE.set(Boolean.FALSE);
+    private void closeAdNow() {
+        try {
+            java.util.List<Activity> acts = allActivities();
+            Activity ad = null;
+            for (Activity a : acts) {
+                String cn = a.getClass().getName();
+                log(Log.INFO, TAG, "activity: " + cn + (a.isFinishing() ? " (finishing)" : ""));
+                if (cn.startsWith(PKG)) continue;
+                if (cn.contains("bytedance") || cn.contains("openadsdk") || cn.contains("TTFullScreen")
+                        || cn.contains("Stub") || cn.contains("Ad")) {
+                    ad = a;
+                    break;
                 }
             }
-        }, 100);
+            if (ad == null) {
+                for (Activity a : acts) {
+                    if (!a.getClass().getName().startsWith(PKG)) { ad = a; break; }
+                }
+            }
+            if (ad != null) {
+                log(Log.INFO, TAG, "finishing ad activity: " + ad.getClass().getName());
+                ad.finish();
+            } else {
+                log(Log.INFO, TAG, "no ad activity found, top=" + topActivityName());
+                // Ad was rendered inside the app's own activity: refresh it manually.
+                main.postDelayed(() -> {
+                    try {
+                        Activity top = topActivity();
+                        if (top != null && top.getClass().getName().startsWith(PKG)) {
+                            call(top, "onResume");
+                        }
+                    } catch (Throwable ignored) {}
+                }, 450);
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "closeAdNow failed", t);
+        }
+    }
+
+    private static java.util.List<Activity> allActivities() {
+        java.util.List<Activity> out = new java.util.ArrayList<Activity>();
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method cur = at.getDeclaredMethod("currentActivityThread");
+            cur.setAccessible(true);
+            Object thread = cur.invoke(null);
+            if (thread == null) return out;
+            Field mf = at.getDeclaredField("mActivities");
+            mf.setAccessible(true);
+            Map<?, ?> acts = (Map<?, ?>) mf.get(thread);
+            for (Object rec : acts.values()) {
+                try {
+                    Field af = rec.getClass().getDeclaredField("activity");
+                    af.setAccessible(true);
+                    Object act = af.get(rec);
+                    if (act instanceof Activity) {
+                        Activity a = (Activity) act;
+                        if (!a.isFinishing() && !a.isDestroyed()) out.add(a);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static String topActivityName() {
+        Activity a = topActivity();
+        return a == null ? "null" : a.getClass().getName();
     }
 
     private Object newListener(Object type, Object cb) throws Exception {
