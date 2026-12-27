@@ -32,6 +32,10 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private static final ThreadLocal<Boolean> IN_FAKE = new ThreadLocal<Boolean>();
     private static final ThreadLocal<Boolean> LOAD_FAKED = new ThreadLocal<Boolean>();
+    private static final java.util.Set<Class<?>> HOOKED_LISTENER_CLASSES =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<Class<?>>());
+    private static final java.util.Set<Class<?>> HOOKED_AD_CLASSES =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<Class<?>>());
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static void log(String msg) {
@@ -113,7 +117,13 @@ public class MainHook implements IXposedHookLoadPackage {
 
     private void hookListener(final ClassLoader cl) {
         final Class<?> listener = findClassSafe(CLS_LISTENER, cl);
-        if (listener == null) return;
+        if (listener != null) hookListenerClass(listener);
+    }
+
+    /** Dynamically hook a RewardAdInteractionListener implementation class. */
+    private void hookListenerClass(final Class<?> listener) {
+        if (listener == null || !HOOKED_LISTENER_CLASSES.add(listener)) return;
+        log("hook listener class: " + listener.getName());
 
         try {
             XposedBridge.hookAllMethods(listener, "onAdShow", new XC_MethodHook() {
@@ -160,6 +170,22 @@ public class MainHook implements IXposedHookLoadPackage {
         final Class<?> listener = findClassSafe(CLS_LISTENER, cl);
         if (loader2 == null || listener == null) return;
         try {
+            // Whenever the app receives a loaded TTRewardVideoAd, hook the concrete ad class setter so
+            // the listener class is discovered even if its generated name differs in another 3.17.x build.
+            XposedBridge.hookAllMethods(loader2, "onRewardVideoCached", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        for (Object arg : param.args) {
+                            if (arg != null && arg.getClass().getName().startsWith("com.bytedance.sdk.openadsdk")) {
+                                hookAdObject(arg);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable t) { log("hook onRewardVideoCached err: " + t); }
+        try {
             XposedBridge.hookAllMethods(loader2, "onError", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -176,6 +202,24 @@ public class MainHook implements IXposedHookLoadPackage {
                 }
             });
         } catch (Throwable t) { log("hook onError err: " + t); }
+    }
+
+    private void hookAdObject(final Object ad) {
+        try {
+            final Class<?> adClass = ad.getClass();
+            if (!HOOKED_AD_CLASSES.add(adClass)) return;
+            XposedBridge.hookAllMethods(adClass, "setRewardAdInteractionListener", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        if (param.args.length > 0 && param.args[0] != null) {
+                            hookListenerClass(param.args[0].getClass());
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            log("hook ad class: " + adClass.getName());
+        } catch (Throwable t) { log("hookAdObject err: " + t); }
     }
 
     private void hookBackupResponse(final ClassLoader cl) {
